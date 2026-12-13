@@ -1,0 +1,204 @@
+<template>
+    <lightning-card title="CloudVault — S3 Document Manager" icon-name="standard:file">
+        <div slot="actions" class="header-actions">
+            <lightning-badge label={fileCountLabel} class="slds-m-right_x-small"></lightning-badge>
+            <lightning-button-icon
+                icon-name="utility:refresh"
+                alternative-text="Refresh files"
+                title="Refresh files"
+                onclick={handleRefresh}
+                disabled={isLoading}>
+            </lightning-button-icon>
+        </div>
+
+        <div class="slds-p-horizontal_medium slds-p-bottom_medium">
+            <!-- Drag-and-Drop Upload Zone -->
+            <div
+                class={dropZoneClass}
+                ondragover={handleDragOver}
+                ondragleave={handleDragLeave}
+                ondrop={handleDrop}>
+                <lightning-icon
+                    icon-name="utility:upload"
+                    size="medium"
+                    alternative-text="Upload to AWS S3"
+                    class="slds-m-bottom_x-small upload-icon">
+                </lightning-icon>
+                <p class="slds-text-heading_small slds-m-bottom_xx-small">
+                    Drag &amp; drop documents here to store in Amazon S3
+                </p>
+                <p class="slds-text-body_small slds-text-color_weak slds-m-bottom_small">
+                    Direct encrypted transfer via Pre-Signed URL (Max {maxFileSizeLabel})
+                </p>
+
+                <input
+                    type="file"
+                    class="hidden-file-input"
+                    onchange={handleFileInputChange}
+                    disabled={isUploading}
+                    multiple />
+                <lightning-button
+                    label="Browse Files"
+                    variant="brand"
+                    icon-name="utility:open_folder"
+                    onclick={handleBrowseClick}
+                    disabled={isUploading}>
+                </lightning-button>
+            </div>
+
+            <!-- Active Upload Progress -->
+            <template if:true={isUploading}>
+                <div class="upload-progress-box slds-box slds-box_x-small slds-m-top_small">
+                    <div class="slds-grid slds-grid_align-spread slds-m-bottom_xx-small">
+                        <span class="slds-text-body_small slds-truncate">
+                            <strong>Uploading:</strong> {uploadingFileName}
+                        </span>
+                        <span class="slds-text-body_small">{uploadProgress}%</span>
+                    </div>
+                    <lightning-progress-bar
+                        value={uploadProgress}
+                        variant="circular"
+                        size="medium">
+                    </lightning-progress-bar>
+                </div>
+            </template>
+
+            <!-- Search Filter -->
+            <template if:true={hasFiles}>
+                <div class="slds-m-top_medium slds-m-bottom_small">
+                    <lightning-input
+                        type="search"
+                        label="Filter documents"
+                        variant="label-hidden"
+                        placeholder="Search by file name or uploader..."
+                        value={searchQuery}
+                        onchange={handleSearchChange}>
+                    </lightning-input>
+                </div>
+            </template>
+
+            <!-- Loading Spinner -->
+            <template if:true={isLoading}>
+                <div class="spinner-container">
+                    <lightning-spinner alternative-text="Loading CloudVault files" size="medium"></lightning-spinner>
+                </div>
+            </template>
+
+            <!-- File List -->
+            <template if:false={isLoading}>
+                <template if:true={hasFilteredFiles}>
+                    <ul class="slds-has-dividers_around-space slds-m-top_small">
+                        <template for:each={filteredFiles} for:item="file">
+                            <li key={file.fileId} class="slds-item file-row">
+                                <div class="slds-grid slds-grid_vertical-align-center slds-wrap">
+                                    <div class="slds-col slds-size_1-of-1 slds-medium-size_7-of-12 slds-grid slds-grid_vertical-align-center">
+                                        <lightning-icon
+                                            icon-name={file.iconName}
+                                            size="medium"
+                                            alternative-text={file.fileName}
+                                            class="slds-m-right_small">
+                                        </lightning-icon>
+                                        <div class="slds-truncate">
+                                            <a
+                                                href={file.downloadUrl}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                class="file-name-link slds-text-body_regular"
+                                                title={file.fileName}>
+                                                {file.fileName}
+                                            </a>
+                                            <div class="slds-text-body_small slds-text-color_weak">
+                                                {file.formattedSize} &bull; Uploaded by {file.uploadedBy} &bull; {file.formattedDate}
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <div class="slds-col slds-size_1-of-1 slds-medium-size_5-of-12 slds-text-align_right file-actions">
+                                        <lightning-button-icon
+                                            icon-name="utility:preview"
+                                            alternative-text="Preview"
+                                            title="Preview in new tab"
+                                            data-url={file.downloadUrl}
+                                            onclick={handlePreview}
+                                            class="slds-m-right_xx-small">
+                                        </lightning-button-icon>
+                                        <lightning-button-icon
+                                            icon-name="utility:download"
+                                            alternative-text="Download"
+                                            title="Download file"
+                                            data-url={file.downloadUrl}
+                                            data-name={file.fileName}
+                                            onclick={handleDownload}
+                                            class="slds-m-right_xx-small">
+                                        </lightning-button-icon>
+                                        <lightning-button-icon
+                                            icon-name="utility:delete"
+                                            alternative-text="Delete"
+                                            title="Delete from S3"
+                                            variant="border-filled"
+                                            data-id={file.fileId}
+                                            data-name={file.fileName}
+                                            onclick={handlePromptDelete}>
+                                        </lightning-button-icon>
+                                    </div>
+                                </div>
+                            </li>
+                        </template>
+                    </ul>
+                </template>
+
+                <template if:false={hasFilteredFiles}>
+                    <div class="empty-state slds-p-vertical_large slds-text-align_center">
+                        <lightning-icon
+                            icon-name="utility:file"
+                            size="large"
+                            class="slds-m-bottom_x-small empty-icon">
+                        </lightning-icon>
+                        <p class="slds-text-body_regular slds-text-color_weak">
+                            {emptyStateMessage}
+                        </p>
+                    </div>
+                </template>
+            </template>
+        </div>
+    </lightning-card>
+
+    <!-- Delete Confirmation Modal -->
+    <template if:true={pendingDeleteFile}>
+        <section
+            role="dialog"
+            tabindex="-1"
+            aria-modal="true"
+            aria-labelledby="delete-modal-heading"
+            class="slds-modal slds-fade-in-open">
+            <div class="slds-modal__container">
+                <header class="slds-modal__header">
+                    <h2 id="delete-modal-heading" class="slds-modal__title slds-hyphenate">
+                        Confirm CloudVault Deletion
+                    </h2>
+                </header>
+                <div class="slds-modal__content slds-p-around_medium">
+                    <p>
+                        Are you sure you want to permanently delete
+                        <strong> {pendingDeleteFile.fileName}</strong> from Amazon S3 and remove its audit record?
+                    </p>
+                </div>
+                <footer class="slds-modal__footer">
+                    <lightning-button
+                        label="Cancel"
+                        onclick={handleCancelDelete}
+                        disabled={isDeleting}>
+                    </lightning-button>
+                    <lightning-button
+                        label="Delete Permanently"
+                        variant="destructive"
+                        onclick={handleConfirmDelete}
+                        disabled={isDeleting}
+                        class="slds-m-left_x-small">
+                    </lightning-button>
+                </footer>
+            </div>
+        </section>
+        <div class="slds-backdrop slds-backdrop_open"></div>
+    </template>
+</template>

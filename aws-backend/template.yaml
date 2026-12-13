@@ -1,0 +1,305 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  CloudVault - Enterprise Salesforce-to-AWS S3 Serverless Document Manager.
+  Provides Pre-Signed S3 URL generation, DynamoDB metadata indexing, and
+  API Key protected REST endpoints for Salesforce Named Credential integration.
+
+Parameters:
+  Environment:
+    Type: String
+    Default: dev
+    AllowedValues:
+      - dev
+      - staging
+      - prod
+    Description: Deployment environment name.
+
+  AllowedOrigin:
+    Type: String
+    Default: '*'
+    Description: >
+      Allowed CORS origin for S3 and API Gateway (restrict to your Salesforce
+      My Domain URL in production, e.g. https://yourorg.lightning.force.com).
+
+  PresignedUrlExpirySeconds:
+    Type: Number
+    Default: 300
+    MinValue: 60
+    MaxValue: 3600
+    Description: Lifetime in seconds for S3 Pre-Signed PUT and GET URLs.
+
+  MaxFileSizeBytes:
+    Type: Number
+    Default: 52428800
+    MinValue: 1024
+    MaxValue: 524288000
+    Description: Maximum allowed upload size in bytes (default 50 MB).
+
+Globals:
+  Function:
+    Runtime: nodejs20.x
+    Timeout: 15
+    MemorySize: 256
+    Architectures:
+      - arm64
+    Tracing: Active
+    Environment:
+      Variables:
+        BUCKET_NAME: !Ref CloudVaultBucket
+        TABLE_NAME: !Ref CloudVaultMetadataTable
+        PRESIGNED_EXPIRY_SECONDS: !Ref PresignedUrlExpirySeconds
+        ALLOWED_ORIGIN: !Ref AllowedOrigin
+        MAX_FILE_SIZE_BYTES: !Ref MaxFileSizeBytes
+        NODE_OPTIONS: --enable-source-maps
+
+Resources:
+  # ---------------------------------------------------------------------------
+  # Amazon S3 Bucket (Private, Encrypted, Versioned, CORS-enabled)
+  # ---------------------------------------------------------------------------
+  CloudVaultBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub cloudvault-documents-${Environment}-${AWS::AccountId}-${AWS::Region}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: AbortIncompleteMultipartUploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+      CorsConfiguration:
+        CorsRules:
+          - AllowedHeaders:
+              - '*'
+            AllowedMethods:
+              - GET
+              - PUT
+              - HEAD
+            AllowedOrigins:
+              - !Ref AllowedOrigin
+            ExposedHeaders:
+              - ETag
+              - x-amz-request-id
+            MaxAge: 3600
+
+  CloudVaultBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref CloudVaultBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: EnforceTLSOnly
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource:
+              - !GetAtt CloudVaultBucket.Arn
+              - !Sub ${CloudVaultBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: false
+
+  # ---------------------------------------------------------------------------
+  # Amazon DynamoDB Table (File Metadata + RecordId Global Secondary Index)
+  # ---------------------------------------------------------------------------
+  CloudVaultMetadataTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub cloudvault-metadata-${Environment}
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      AttributeDefinitions:
+        - AttributeName: fileId
+          AttributeType: S
+        - AttributeName: recordId
+          AttributeType: S
+        - AttributeName: timestamp
+          AttributeType: S
+      KeySchema:
+        - AttributeName: fileId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: RecordIdIndex
+          KeySchema:
+            - AttributeName: recordId
+              KeyType: HASH
+            - AttributeName: timestamp
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  # ---------------------------------------------------------------------------
+  # Amazon API Gateway (REST API with API Key Authentication & CORS)
+  # ---------------------------------------------------------------------------
+  CloudVaultApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Sub cloudvault-api-${Environment}
+      StageName: !Ref Environment
+      TracingEnabled: true
+      Auth:
+        ApiKeyRequired: true
+      Cors:
+        AllowMethods: "'GET,POST,DELETE,OPTIONS'"
+        AllowHeaders: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+        AllowOrigin: !Sub "'${AllowedOrigin}'"
+        MaxAge: "'3600'"
+      MethodSettings:
+        - ResourcePath: /*
+          HttpMethod: '*'
+          ThrottlingBurstLimit: 50
+          ThrottlingRateLimit: 100
+
+  CloudVaultApiKey:
+    Type: AWS::ApiGateway::ApiKey
+    DependsOn: CloudVaultApiStage
+    Properties:
+      Name: !Sub cloudvault-salesforce-key-${Environment}
+      Description: API Key used by Salesforce Named Credential AWS_CloudVault_API
+      Enabled: true
+      StageKeys:
+        - RestApiId: !Ref CloudVaultApi
+          StageName: !Ref Environment
+
+  CloudVaultUsagePlan:
+    Type: AWS::ApiGateway::UsagePlan
+    DependsOn: CloudVaultApiStage
+    Properties:
+      UsagePlanName: !Sub cloudvault-usage-plan-${Environment}
+      Description: Rate-limited usage plan for Salesforce CloudVault integration
+      ApiStages:
+        - ApiId: !Ref CloudVaultApi
+          Stage: !Ref Environment
+      Throttle:
+        BurstLimit: 50
+        RateLimit: 100
+      Quota:
+        Limit: 100000
+        Period: MONTH
+
+  CloudVaultUsagePlanKey:
+    Type: AWS::ApiGateway::UsagePlanKey
+    Properties:
+      KeyId: !Ref CloudVaultApiKey
+      KeyType: API_KEY
+      UsagePlanId: !Ref CloudVaultUsagePlan
+
+  # ---------------------------------------------------------------------------
+  # Lambda Functions (Least-Privilege IAM Policies)
+  # ---------------------------------------------------------------------------
+  RequestUploadUrlFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub cloudvault-request-upload-url-${Environment}
+      CodeUri: .
+      Handler: src/handlers/uploadUrl.handler
+      Description: Generates S3 Pre-Signed PUT URL and logs metadata in DynamoDB
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Sid: AllowS3PutObject
+              Effect: Allow
+              Action:
+                - s3:PutObject
+              Resource: !Sub ${CloudVaultBucket.Arn}/records/*
+            - Sid: AllowDynamoDBPutItem
+              Effect: Allow
+              Action:
+                - dynamodb:PutItem
+              Resource: !GetAtt CloudVaultMetadataTable.Arn
+      Events:
+        PostUploadUrl:
+          Type: Api
+          Properties:
+            RestApiId: !Ref CloudVaultApi
+            Path: /upload-url
+            Method: POST
+
+  GetFilesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub cloudvault-get-files-${Environment}
+      CodeUri: .
+      Handler: src/handlers/getFiles.handler
+      Description: Queries DynamoDB by recordId and generates S3 Pre-Signed GET URLs
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Sid: AllowS3GetObject
+              Effect: Allow
+              Action:
+                - s3:GetObject
+              Resource: !Sub ${CloudVaultBucket.Arn}/records/*
+            - Sid: AllowDynamoDBQueryGSI
+              Effect: Allow
+              Action:
+                - dynamodb:Query
+              Resource: !Sub ${CloudVaultMetadataTable.Arn}/index/RecordIdIndex
+      Events:
+        GetFilesByRecord:
+          Type: Api
+          Properties:
+            RestApiId: !Ref CloudVaultApi
+            Path: /files/{recordId}
+            Method: GET
+
+  DeleteFileFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub cloudvault-delete-file-${Environment}
+      CodeUri: .
+      Handler: src/handlers/deleteFile.handler
+      Description: Deletes file from S3 and removes metadata record from DynamoDB
+      Policies:
+        - Version: '2012-10-17'
+          Statement:
+            - Sid: AllowS3DeleteObject
+              Effect: Allow
+              Action:
+                - s3:DeleteObject
+              Resource: !Sub ${CloudVaultBucket.Arn}/records/*
+            - Sid: AllowDynamoDBGetAndDelete
+              Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:DeleteItem
+              Resource: !GetAtt CloudVaultMetadataTable.Arn
+      Events:
+        DeleteFileById:
+          Type: Api
+          Properties:
+            RestApiId: !Ref CloudVaultApi
+            Path: /files/{fileId}
+            Method: DELETE
+
+Outputs:
+  ApiEndpoint:
+    Description: Base URL for the CloudVault REST API (configure in Salesforce Named Credential)
+    Value: !Sub https://${CloudVaultApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}
+
+  ApiKeyId:
+    Description: API Gateway Key ID (retrieve value with `aws apigateway get-api-key --api-key <id> --include-value`)
+    Value: !Ref CloudVaultApiKey
+
+  BucketName:
+    Description: Private Amazon S3 bucket storing CloudVault documents
+    Value: !Ref CloudVaultBucket
+
+  TableName:
+    Description: Amazon DynamoDB table storing CloudVault file metadata
+    Value: !Ref CloudVaultMetadataTable

@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CloudVault — Salesforce-to-AWS S3 Document Manager (Interactive Preview)</title>
+    <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+    <!-- Top Salesforce Lightning Utility Header -->
+    <header class="sf-global-header">
+        <div class="header-left">
+            <div class="brand-badge">CV</div>
+            <div>
+                <h1 class="brand-title">CloudVault</h1>
+                <p class="brand-subtitle">Salesforce Lightning &harr; AWS S3 Serverless Document Manager (Local Interactive Demo)</p>
+            </div>
+        </div>
+        <div class="header-right">
+            <span class="status-pill">
+                <span class="status-dot"></span>
+                AWS Mock Pipeline Ready
+            </span>
+            <button id="resetDemoBtn" class="btn btn-secondary" type="button">Reset Demo Data</button>
+        </div>
+    </header>
+
+    <main class="workspace-grid">
+        <!-- Left Column: Simulated Salesforce Record Page + cloudVaultManager LWC -->
+        <section class="salesforce-pane">
+            <!-- Record Context Switcher -->
+            <div class="record-switcher" role="tablist" aria-label="Sample Salesforce Records">
+                <button class="record-tab active" data-record-id="0015g00000XYZ12ABC" type="button">
+                    <span class="obj-tag obj-account">Account</span>
+                    Acme Global Corp
+                </button>
+                <button class="record-tab" data-record-id="5005g00000Case88AA" type="button">
+                    <span class="obj-tag obj-case">Case</span>
+                    #00048219 &bull; Storage Migration
+                </button>
+                <button class="record-tab" data-record-id="0065g00000Opp9912B" type="button">
+                    <span class="obj-tag obj-opp">Opportunity</span>
+                    Enterprise Renewal FY27
+                </button>
+            </div>
+
+            <!-- Record Highlight Panel -->
+            <div class="record-banner">
+                <div>
+                    <div class="record-kicker" id="recordObjectLabel">ACCOUNT RECORD PAGE</div>
+                    <h2 class="record-title" id="recordTitle">Acme Global Corp</h2>
+                    <div class="record-meta">
+                        <span>Record ID: <code id="recordIdDisplay">0015g00000XYZ12ABC</code></span>
+                        <span>Named Credential: <code>callout:AWS_CloudVault_API</code></span>
+                    </div>
+                </div>
+                <div class="storage-saved-card">
+                    <div class="storage-label">Salesforce Storage Offloaded</div>
+                    <div class="storage-value" id="offloadedSizeDisplay">0 B</div>
+                </div>
+            </div>
+
+            <!-- CloudVault LWC Card -->
+            <article class="lwc-card">
+                <div class="lwc-card-header">
+                    <div class="lwc-title-group">
+                        <span class="lwc-icon" aria-hidden="true">S3</span>
+                        <h3>CloudVault &mdash; S3 Document Manager</h3>
+                    </div>
+                    <div class="lwc-actions">
+                        <span class="count-badge" id="fileCountBadge">0 Files</span>
+                        <button id="refreshBtn" class="icon-btn" type="button" title="Refresh from DynamoDB">
+                            &#x21bb;
+                        </button>
+                    </div>
+                </div>
+
+                <div class="lwc-card-body">
+                    <!-- Drag and Drop Zone -->
+                    <div id="dropZone" class="drop-zone">
+                        <div class="drop-icon">&#x2601;</div>
+                        <p class="drop-heading">Drag &amp; drop documents here to store in Amazon S3</p>
+                        <p class="drop-sub">Direct encrypted transfer via Pre-Signed PUT URL (Max 50 MB)</p>
+                        <input id="fileInput" type="file" multiple hidden />
+                        <button id="browseBtn" class="btn btn-brand" type="button">Browse Files</button>
+                    </div>
+
+                    <!-- Progress Bar -->
+                    <div id="uploadProgressBox" class="progress-box hidden">
+                        <div class="progress-header">
+                            <span id="uploadFileNameLabel">Uploading...</span>
+                            <span id="uploadPercentLabel">0%</span>
+                        </div>
+                        <div class="progress-track">
+                            <div id="uploadProgressBar" class="progress-fill" style="width: 0%"></div>
+                        </div>
+                        <div id="uploadStageLabel" class="progress-stage">Initializing...</div>
+                    </div>
+
+                    <!-- Search Input -->
+                    <div class="search-row">
+                        <input
+                            id="searchInput"
+                            type="search"
+                            class="search-input"
+                            placeholder="Search by file name or uploader..."
+                        />
+                    </div>
+
+                    <!-- File List -->
+                    <ul id="fileList" class="file-list"></ul>
+                    <div id="emptyState" class="empty-state hidden">
+                        No documents match your current view. Drop a file above to test the S3 pipeline!
+                    </div>
+                </div>
+            </article>
+        </section>
+
+        <!-- Right Column: Simulated AWS Architecture & Telemetry Inspector -->
+        <aside class="aws-pane">
+            <div class="inspector-card">
+                <div class="inspector-header">
+                    <h3>AWS &amp; Salesforce Live Inspector</h3>
+                    <span class="env-chip">us-east-1 &bull; dev</span>
+                </div>
+
+                <div class="inspector-tabs">
+                    <button class="inspector-tab active" data-panel="telemetry" type="button">API Telemetry</button>
+                    <button class="inspector-tab" data-panel="dynamodb" type="button">DynamoDB Items</button>
+                    <button class="inspector-tab" data-panel="audit" type="button">Cloud_Document__c</button>
+                </div>
+
+                <div id="panel-telemetry" class="inspector-panel active">
+                    <div class="panel-actions">
+                        <span class="panel-hint">Simulated API Gateway &rarr; Lambda &rarr; S3 events</span>
+                        <button id="clearLogsBtn" class="link-btn" type="button">Clear</button>
+                    </div>
+                    <div id="telemetryLog" class="telemetry-log"></div>
+                </div>
+
+                <div id="panel-dynamodb" class="inspector-panel">
+                    <p class="panel-hint">Table: <code>cloudvault-metadata-dev</code> (GSI: <code>RecordIdIndex</code>)</p>
+                    <pre id="dynamodbView" class="json-viewer"></pre>
+                </div>
+
+                <div id="panel-audit" class="inspector-panel">
+                    <p class="panel-hint">Salesforce Custom Object: <code>Cloud_Document__c</code></p>
+                    <div id="auditTableContainer" class="audit-table-wrap"></div>
+                </div>
+            </div>
+        </aside>
+    </main>
+
+    <!-- Preview Modal -->
+    <div id="previewModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+        <div class="modal-dialog modal-large">
+            <div class="modal-header">
+                <h3 id="previewTitle">Document Preview</h3>
+                <button id="closePreviewBtn" class="icon-btn" type="button">&times;</button>
+            </div>
+            <div id="previewBody" class="modal-body preview-body"></div>
+            <div class="modal-footer">
+                <button id="previewDownloadBtn" class="btn btn-brand" type="button">Download File</button>
+                <button id="closePreviewFooterBtn" class="btn btn-secondary" type="button">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Delete Confirmation Modal -->
+    <div id="deleteModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+        <div class="modal-dialog">
+            <div class="modal-header">
+                <h3>Confirm CloudVault Deletion</h3>
+                <button id="cancelDeleteXBtn" class="icon-btn" type="button">&times;</button>
+            </div>
+            <div class="modal-body">
+                <p>
+                    Are you sure you want to permanently delete
+                    <strong id="deleteTargetName"></strong> from Amazon S3 and remove its DynamoDB &amp; Salesforce audit record?
+                </p>
+            </div>
+            <div class="modal-footer">
+                <button id="cancelDeleteBtn" class="btn btn-secondary" type="button">Cancel</button>
+                <button id="confirmDeleteBtn" class="btn btn-danger" type="button">Delete Permanently</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast Container -->
+    <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+    <script src="app.js"></script>
+</body>
+</html>
